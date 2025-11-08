@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Priory SmartShift Dashboard</title>
+  <!-- React and ReactDOM -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <!-- React Router -->
+  <script crossorigin src="https://unpkg.com/react-router-dom@6/umd/react-router-dom.development.js"></script>
+  <!-- Axios for HTTP requests -->
+  <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+  <!-- Chart.js for charts -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- jsPDF for PDF export -->
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <!-- Tailwind CSS (precompiled) -->
+  <link href="https://cdn.jsdelivr.net/npm/tailwindcss@3.3.3/dist/tailwind.min.css" rel="stylesheet">
+  <!-- Babel for JSX transpiling in the browser -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-gray-100">
+  <div id="root"></div>
+  <!-- Application script using JSX -->
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+    const { BrowserRouter, Routes, Route, Link, Navigate, useNavigate, Outlet } = ReactRouterDOM;
+
+    // Base URL for the backend API.  Change this to your deployed backend
+    // (e.g. "https://your-backend.onrender.com") when deploying the frontend.
+    // Base URL for the backend API (without the /api prefix).  When
+    // deploying the frontend, change this to your backend domain
+    // (e.g. "https://api.smartshift.app").
+    const BASE_URL = "http://localhost:3000";
+    // Determine the organisation context from the current subdomain.  If
+    // running locally (e.g. localhost) the subdomain will not exist so we
+    // fall back to 'priory'.  For multi‑tenant deployments like
+    // priory.smartshift.app, elysium.smartshift.app, the subdomain is
+    // extracted from window.location.hostname.
+    const ORG_ID = (() => {
+      const host = window.location.hostname;
+      const parts = host.split('.');
+      // If there are at least three parts (subdomain.domain.tld) use the
+      // first as the organisation id, otherwise default to 'priory'.
+      if (parts.length > 2) {
+        return parts[0];
+      }
+      return 'priory';
+    })();
+    // Axios instance with baseURL for convenience.  We set the base
+    // to the API root (without organisation) and will prefix routes
+    // manually when needed.  This allows calling both unscoped endpoints
+    // (e.g. /auth/login) and organisation‑scoped endpoints (e.g.
+    // /{ORG_ID}/shifts) using the same client.
+    const api = axios.create({ baseURL: `${BASE_URL}/api` });
+
+    // On initial load, set up an interceptor to attach the JWT if it
+    // exists in localStorage.  This runs once when the file is parsed.
+    api.interceptors.request.use(config => {
+      const token = localStorage.getItem('token');
+      if (token) {
+        config.headers['Authorization'] = 'Bearer ' + token;
+      }
+      return config;
+    }, err => Promise.reject(err));
+
+    /** SummaryCard component displays a metric with its label and value. */
+    function SummaryCard({ title, value }) {
+      return (
+        <div className="bg-white shadow rounded p-4 flex flex-col items-start justify-between">
+          <h3 className="text-sm font-semibold text-gray-500 mb-2">{title}</h3>
+          <p className="text-2xl font-bold text-gray-700">{value}</p>
+        </div>
+      );
+    }
+
+    /** Navigation sidebar for the dashboard.  It accepts the `user` prop
+     *  to conditionally render links based on role.  A logout button
+     *  clears the token and user data and redirects to the login page.
+     */
+    function Sidebar({ user, onLogout }) {
+      return (
+        <div className="w-64 bg-white h-screen p-4 shadow-md hidden md:block">
+          <div className="text-2xl font-bold text-blue-600 mb-8">Priory SmartShift</div>
+          <nav className="flex flex-col space-y-2">
+            <Link to="/" className="text-gray-700 hover:text-blue-600">Dashboard</Link>
+            {user && (user.role === 'admin' || user.role === 'manager') && (
+              <>
+                <Link to="/shifts" className="text-gray-700 hover:text-blue-600">Shifts</Link>
+                <Link to="/staff" className="text-gray-700 hover:text-blue-600">Staff Directory</Link>
+                <Link to="/payroll" className="text-gray-700 hover:text-blue-600">Payroll</Link>
+                <Link to="/performance" className="text-gray-700 hover:text-blue-600">Performance</Link>
+                <Link to="/reports" className="text-gray-700 hover:text-blue-600">Reports</Link>
+              </>
+            )}
+            {user && user.role === 'staff' && (
+              <>
+                <Link to="/my" className="text-gray-700 hover:text-blue-600">My Shifts</Link>
+                <Link to="/pay" className="text-gray-700 hover:text-blue-600">My Pay</Link>
+              </>
+            )}
+            <Link to="/wellbeing" className="text-gray-700 hover:text-blue-600">Wellbeing Analytics</Link>
+            {user && (user.role === 'admin' || user.role === 'manager') && (
+              <Link to="/predictive" className="text-gray-700 hover:text-blue-600">Predictive</Link>
+            )}
+            <Link to="/profile" className="text-gray-700 hover:text-blue-600">Profile</Link>
+            <button onClick={onLogout} className="text-left text-red-600 hover:text-red-800 mt-4">Logout</button>
+          </nav>
+        </div>
+      );
+    }
+
+    /** Predictive analytics page.  Displays forecasts, burnout risk alerts,
+     *  allows running digital twin simulations and shows an AI‑generated
+     *  narrative summary. */
+    function Predictive() {
+      const [forecast, setForecast] = useState(null);
+      const [insight, setInsight] = useState(null);
+      const [simulation, setSimulation] = useState(null);
+      const [scenario, setScenario] = useState({ ward: '', added_staff: 0, removed_staff: 0, extra_hours: 0 });
+      const chartRef = useRef(null);
+      const burnChartRef = useRef(null);
+
+      useEffect(() => {
+        loadData();
+      }, []);
+
+      async function loadData() {
+        try {
+          const [predRes, insRes] = await Promise.all([
+            api.get(`/${ORG_ID}/ai/predict`),
+            api.get(`/${ORG_ID}/ai/insight`)
+          ]);
+          setForecast(predRes.data);
+          setInsight(insRes.data.summary || '');
+          // Create charts after data loaded
+          setTimeout(() => {
+            createCharts(predRes.data);
+          }, 0);
+        } catch (err) {
+          console.error('Failed to load predictive data', err);
+        }
+      }
+
+      function createCharts(data) {
+        if (!data || !chartRef.current || !burnChartRef.current) return;
+        // Destroy existing charts if any
+        if (chartRef.current._chart) {
+          chartRef.current._chart.destroy();
+        }
+        if (burnChartRef.current._chart) {
+          burnChartRef.current._chart.destroy();
+        }
+        // Forecast open shifts line chart (spread evenly over window)
+        const windowDays = 7;
+        const labels = [];
+        const values = [];
+        const today = new Date();
+        for (let i = 0; i < windowDays; i++) {
+          const d = new Date(today.getTime() + i * 24 * 60 * 60 * 1000);
+          labels.push(d.toISOString().split('T')[0].slice(5));
+        }
+        const perDay = data.expected_open_shifts / windowDays;
+        for (let i = 0; i < windowDays; i++) {
+          values.push(perDay);
+        }
+        const ctx = chartRef.current.getContext('2d');
+        chartRef.current._chart = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [{ label: 'Forecasted Open Shifts', data: values, borderColor: '#3b82f6', fill: false }]
+          },
+          options: {
+            responsive: true,
+            scales: { y: { beginAtZero: true } }
+          }
+        });
+        // Burnout risk bar chart
+        const names = data.burnout_alerts.map(a => a.staff);
+        const risks = data.burnout_alerts.map(a => a.risk);
+        const bctx = burnChartRef.current.getContext('2d');
+        burnChartRef.current._chart = new Chart(bctx, {
+          type: 'bar',
+          data: {
+            labels: names,
+            datasets: [{ label: 'Burnout Risk', data: risks, backgroundColor: '#f87171' }]
+          },
+          options: {
+            responsive: true,
+            scales: { y: { beginAtZero: true, max: 1 } }
+          }
+        });
+      }
+
+      const handleScenarioChange = (e) => {
+        const { name, value } = e.target;
+        setScenario({ ...scenario, [name]: value });
+      };
+
+      const runSimulation = async () => {
+        try {
+          const body = {
+            ward: scenario.ward,
+            added_staff: Number(scenario.added_staff) || 0,
+            removed_staff: Number(scenario.removed_staff) || 0,
+            extra_hours: Number(scenario.extra_hours) || 0
+          };
+          const res = await api.post(`/${ORG_ID}/ai/simulate`, body);
+          setSimulation(res.data);
+        } catch (err) {
+          console.error('Simulation failed', err);
+        }
+      };
+
+      return (
+        <div className="p-4 w-full space-y-6">
+          <h2 className="text-2xl font-semibold">Predictive Analytics</h2>
+          {!forecast && <p>Loading forecast...</p>}
+          {forecast && (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <SummaryCard title="Expected Open Shifts" value={forecast.expected_open_shifts} />
+                <SummaryCard title="Forecast Date" value={forecast.forecast_date} />
+                <SummaryCard title="Cost Forecast (£)" value={forecast.cost_forecast} />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-white p-4 shadow rounded">
+                  <h3 className="font-semibold mb-2">Open Shifts Forecast (Next 7 Days)</h3>
+                  <canvas ref={chartRef}></canvas>
+                </div>
+                <div className="bg-white p-4 shadow rounded">
+                  <h3 className="font-semibold mb-2">Burnout Risk Alerts</h3>
+                  {forecast.burnout_alerts.length === 0 && <p>No high risk staff.</p>}
+                  {forecast.burnout_alerts.length > 0 && <canvas ref={burnChartRef}></canvas>}
+                </div>
+              </div>
+              <div className="bg-white p-4 shadow rounded">
+                <h3 className="font-semibold mb-2">Run Simulation</h3>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                  <input type="text" name="ward" value={scenario.ward} onChange={handleScenarioChange} placeholder="Ward" className="border p-2" />
+                  <input type="number" name="added_staff" value={scenario.added_staff} onChange={handleScenarioChange} placeholder="Added Staff" className="border p-2" />
+                  <input type="number" name="removed_staff" value={scenario.removed_staff} onChange={handleScenarioChange} placeholder="Removed Staff" className="border p-2" />
+                  <input type="number" name="extra_hours" value={scenario.extra_hours} onChange={handleScenarioChange} placeholder="Extra Hours" className="border p-2" />
+                  <button onClick={runSimulation} className="bg-blue-600 text-white px-4 py-2 rounded">Simulate</button>
+                </div>
+                {simulation && (
+                  <div className="mt-4 text-sm">
+                    <h4 className="font-semibold">Baseline</h4>
+                    <p>Open Shifts: {simulation.baseline.expected_open_shifts}</p>
+                    <p>Cost Forecast: £{simulation.baseline.cost_forecast}</p>
+                    <p>Burnout Alerts: {simulation.baseline.burnout_alerts?.length}</p>
+                    <h4 className="font-semibold mt-2">Scenario</h4>
+                    <p>Open Shifts: {simulation.scenario.expected_open_shifts}</p>
+                    <p>Cost Forecast: £{simulation.scenario.cost_forecast}</p>
+                    <p>Wellbeing Score: {simulation.scenario.wellbeing_score}</p>
+                  </div>
+                )}
+              </div>
+              <div className="bg-white p-4 shadow rounded">
+                <h3 className="font-semibold mb-2">AI Insights</h3>
+                <p className="text-gray-700 whitespace-pre-line">{insight || 'Loading AI summary...'}</p>
+              </div>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    /** Dashboard page showing high level metrics.  Calls protected API to
+     *  retrieve shifts and the AI wellbeing summary for today. */
+    function Dashboard() {
+      const [stats, setStats] = useState({ open: 0, filled: 0, averageWellbeing: '-' });
+
+      useEffect(() => {
+        async function fetchData() {
+          try {
+            const [shiftRes, wellbeingRes] = await Promise.all([
+              api.get(`/${ORG_ID}/shifts`),
+              api.get(`/${ORG_ID}/ai/wellbeing/today`)
+            ]);
+            const shifts = shiftRes.data;
+            let openCount = 0;
+            let filledCount = 0;
+            shifts.forEach(shift => {
+              if (shift.status.toLowerCase() === 'open') openCount++;
+              if (shift.status.toLowerCase() === 'filled') filledCount++;
+            });
+            // Calculate average wellbeing from today's summaries if available
+            let avg = '-';
+            const summaries = wellbeingRes.data;
+            if (Array.isArray(summaries) && summaries.length > 0) {
+              const total = summaries.reduce((sum, s) => sum + (s.score || 0), 0);
+              avg = (total / summaries.length).toFixed(1);
+            }
+            setStats({ open: openCount, filled: filledCount, averageWellbeing: avg });
+          } catch (err) {
+            console.error('Failed to load dashboard stats', err);
+          }
+        }
+        fetchData();
+      }, []);
+
+      return (
+        <div className="p-4 w-full">
+          <h2 className="text-2xl font-semibold mb-4">Dashboard</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <SummaryCard title="Open Shifts" value={stats.open} />
+            <SummaryCard title="Filled Shifts" value={stats.filled} />
+            <SummaryCard title="Average Wellbeing" value={stats.averageWellbeing} />
+          </div>
+        </div>
+      );
+    }
+
+    /** Shifts page with filtering and actions.  Requires user role admin or manager. */
+    function Shifts() {
+      const [shifts, setShifts] = useState([]);
+      const [filters, setFilters] = useState({ ward: '', status: '', role: '' });
+      const [loading, setLoading] = useState(false);
+
+      const fetchShifts = async () => {
+        setLoading(true);
+        try {
+          const params = {};
+          if (filters.status) params.status = filters.status;
+          if (filters.ward) params.ward = filters.ward;
+          if (filters.role) params.role = filters.role;
+          const res = await api.get(`/${ORG_ID}/shifts`, { params });
+          setShifts(res.data);
+        } catch (err) {
+          console.error('Error fetching shifts', err);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      useEffect(() => {
+        fetchShifts();
+      }, []);
+
+      const handleAccept = async (id) => {
+        try {
+          const res = await api.post(`/${ORG_ID}/shifts/${id}/accept`);
+          if (res.data.error) {
+            alert(res.data.error);
+          }
+          fetchShifts();
+        } catch (err) {
+          console.error('Error accepting shift', err);
+        }
+      };
+
+      const uniqueValues = (key) => {
+        const set = new Set(shifts.map(s => s[key]));
+        return Array.from(set);
+      };
+
+      return (
+        <div className="p-4 w-full overflow-auto">
+          <h2 className="text-2xl font-semibold mb-4">Shifts</h2>
+          <div className="flex flex-wrap items-center space-x-4 mb-4">
+            <div>
+              <label className="block text-sm">Ward</label>
+              <select className="border p-1" value={filters.ward} onChange={(e) => setFilters({ ...filters, ward: e.target.value })}>
+                <option value="">All</option>
+                {uniqueValues('ward').map((ward, idx) => (
+                  <option key={idx} value={ward}>{ward}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm">Status</label>
+              <select className="border p-1" value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+                <option value="">All</option>
+                <option value="Open">Open</option>
+                <option value="Filled">Filled</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm">Role</label>
+              <select className="border p-1" value={filters.role} onChange={(e) => setFilters({ ...filters, role: e.target.value })}>
+                <option value="">All</option>
+                {uniqueValues('role_required').map((role, idx) => (
+                  <option key={idx} value={role}>{role}</option>
+                ))}
+              </select>
+            </div>
+            <button className="bg-blue-600 text-white px-3 py-1 rounded" onClick={fetchShifts}>Apply Filters</button>
+          </div>
+          {loading ? (<p>Loading shifts…</p>) : (
+          <table className="min-w-full bg-white shadow rounded">
+            <thead className="bg-gray-200 text-left">
+              <tr>
+                <th className="p-2">Ward</th>
+                <th className="p-2">Role</th>
+                <th className="p-2">Date</th>
+                <th className="p-2">Status</th>
+                <th className="p-2">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shifts.map(shift => (
+                <tr key={shift.id} className="border-t">
+                  <td className="p-2">{shift.ward}</td>
+                  <td className="p-2">{shift.role_required}</td>
+                  <td className="p-2">{new Date(shift.shift_date).toLocaleString()}</td>
+                  <td className="p-2">{shift.status}</td>
+                  <td className="p-2">
+                    {shift.status === 'Open' ? (
+                      <button className="bg-green-600 text-white px-2 py-1 rounded" onClick={() => handleAccept(shift.id)}>Fill</button>
+                    ) : (
+                      <span className="text-gray-500">Filled</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>) }
+        </div>
+      );
+    }
+
+    /** Staff Directory page.  Lists all staff and displays their
+     *  preferred shift and average wellbeing.  Only admins and
+     *  managers can view this page. */
+    function Staff() {
+      const [staffList, setStaffList] = useState([]);
+      useEffect(() => {
+        async function load() {
+          try {
+            // We fetch all staff from the admin dashboard via /api/staff
+            // Since we don't have an endpoint for all staff, we reuse
+            // the db.staff collection by returning sample staff from /api/staff/:id
+            // Dummy request to ensure the auth token is attached.  We call
+            // the shifts endpoint but ignore its response.
+            const res = await api.get(`/${ORG_ID}/shifts`);
+            // For demonstration, we'll call local API /api/staff/1 and /api/staff/2 to get names
+            const ids = [1,2];
+            const list = [];
+            for (const id of ids) {
+              try {
+                const r = await api.get(`/${ORG_ID}/staff/${id}`);
+                const d = r.data;
+                list.push({ id: d.staff.id, name: d.staff.name, preferred_shift: d.staff.preferred_shift, wellbeing: d.wellbeing_history[0]?.score ?? '-' });
+              } catch (e) {
+                // ignore
+              }
+            }
+            setStaffList(list);
+          } catch (err) {
+            console.error('Error loading staff directory', err);
+          }
+        }
+        load();
+      }, []);
+      return (
+        <div className="p-4 w-full">
+          <h2 className="text-2xl font-semibold mb-4">Staff Directory</h2>
+          <table className="min-w-full bg-white shadow rounded">
+            <thead className="bg-gray-200 text-left">
+              <tr>
+                <th className="p-2">Name</th>
+                <th className="p-2">Preferred Shift</th>
+                <th className="p-2">Latest Wellbeing Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              {staffList.map(person => (
+                <tr key={person.id} className="border-t">
+                  <td className="p-2">{person.name}</td>
+                  <td className="p-2">{person.preferred_shift}</td>
+                  <td className="p-2">{person.wellbeing}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
+    /** Wellbeing Analytics page.  Allows the user to submit a sample message
+     *  for sentiment analysis and displays the result along with a simple
+     *  line chart of synthetic weekly sentiment data and the AI wellbeing
+     *  summaries for today. */
+    function Wellbeing() {
+      const [message, setMessage] = useState('Feeling stressed after shift');
+      const [analysis, setAnalysis] = useState(null);
+      const [todaySummaries, setTodaySummaries] = useState([]);
+      const chartRef = useRef(null);
+      const chartInstanceRef = useRef(null);
+
+      const performAnalysis = async () => {
+        if (!message) return;
+        try {
+          const res = await api.get(`/${ORG_ID}/wellbeing/analyze`, { params: { text: message } });
+          setAnalysis(res.data);
+        } catch (err) {
+          console.error('Error analysing message', err);
+        }
+      };
+
+      // Initialise chart on mount and load today's summaries
+      useEffect(() => {
+        const ctx = chartRef.current.getContext('2d');
+        const labels = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+        const data = labels.map(() => Math.floor(Math.random() * 10) + 1);
+        const chart = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [
+              {
+                label: 'Sentiment Score (Synthetic)',
+                data,
+                borderColor: '#3b82f6',
+                backgroundColor: 'rgba(59,130,246,0.1)',
+                fill: true
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            scales: {
+              y: { beginAtZero: true, max: 10 }
+            }
+          }
+        });
+        chartInstanceRef.current = chart;
+        // Fetch today's wellbeing summaries for charts/tables
+        async function loadSummaries() {
+          try {
+            const res = await api.get(`/${ORG_ID}/ai/wellbeing/today`);
+            setTodaySummaries(res.data);
+          } catch (err) {
+            console.error('Failed to load today summaries', err);
+          }
+        }
+        loadSummaries();
+        return () => chart.destroy();
+      }, []);
+
+      return (
+        <div className="p-4 w-full">
+          <h2 className="text-2xl font-semibold mb-4">Wellbeing Analytics</h2>
+          <div className="mb-4">
+            <label className="block text-sm font-semibold mb-1">Test a message</label>
+            <textarea className="w-full border p-2" rows="3" value={message} onChange={(e) => setMessage(e.target.value)}></textarea>
+            <button className="mt-2 bg-blue-600 text-white px-3 py-1 rounded" onClick={performAnalysis}>Analyse</button>
+            {analysis && (
+              <div className="mt-2 p-2 bg-white shadow rounded">
+                <p><strong>Tone:</strong> {analysis.tone_summary}</p>
+                <p><strong>Score:</strong> {analysis.score}</p>
+              </div>
+            )}
+          </div>
+          <div className="bg-white shadow rounded p-4 mb-4">
+            <canvas ref={chartRef}></canvas>
+          </div>
+          {/* Show today's AI wellbeing summaries if available */}
+          {todaySummaries && todaySummaries.length > 0 && (
+            <div className="bg-white shadow rounded p-4">
+              <h3 className="text-lg font-semibold mb-2">Today's Wellbeing Summaries</h3>
+              <ul className="list-disc ml-4">
+                {todaySummaries.map((s, idx) => (
+                  <li key={idx}><strong>Staff {s.staff_id}:</strong> {s.summary} (score {s.score})</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    /** Payroll page.  Lists payroll records and allows manual generation. */
+    function Payroll() {
+      const [records, setRecords] = useState([]);
+      const [loading, setLoading] = useState(false);
+      useEffect(() => {
+        async function load() {
+          setLoading(true);
+          try {
+            const res = await api.get(`/${ORG_ID}/payroll`);
+            setRecords(res.data);
+          } catch (err) {
+            console.error('Failed to load payroll records', err);
+          } finally {
+            setLoading(false);
+          }
+        }
+        load();
+      }, []);
+      const generatePayroll = async () => {
+        if (!confirm('Generate payroll for completed shifts?')) return;
+        try {
+          const res = await api.post(`/${ORG_ID}/payroll/generate`);
+          alert(`Created ${res.data.created} payroll records.`);
+          setRecords(prev => [...prev, ...res.data.records]);
+        } catch (err) {
+          console.error('Failed to generate payroll', err);
+        }
+      };
+      // Map staff id to name
+      const [staffMap, setStaffMap] = useState({});
+      // Map shift id to shift object (for ward lookup)
+      const [shiftMap, setShiftMap] = useState({});
+
+      // When payroll records load, fetch staff names and shift details to build lookup maps.
+      useEffect(() => {
+        async function loadMaps() {
+          // Build staff map
+          const sMap = {};
+          const ids = Array.from(new Set(records.map(r => r.staff_id)));
+          for (const id of ids) {
+            try {
+              const res = await api.get(`/${ORG_ID}/staff/${id}`);
+              sMap[id] = res.data.staff.name;
+            } catch (err) {
+              // ignore errors
+            }
+          }
+          setStaffMap(sMap);
+          // Build shift map (id -> shift) by fetching all shifts once
+          try {
+            const res = await api.get(`/${ORG_ID}/shifts`);
+            const m = {};
+            res.data.forEach(s => { m[s.id] = s; });
+            setShiftMap(m);
+          } catch (err) {
+            console.error('Failed to load shift map', err);
+          }
+        }
+        if (records.length) loadMaps();
+      }, [records]);
+
+      const exportCSV = () => {
+        const headers = ['Name','Ward','Hours','Overtime','Total Pay','Status'];
+        const rows = records.map(r => {
+          const ward = shiftMap[r.shift_id] ? shiftMap[r.shift_id].ward : '';
+          return [staffMap[r.staff_id] || r.staff_id, ward, r.hours_worked, r.overtime_hours, r.total_pay, r.approved ? 'Approved' : 'Pending'];
+        });
+        let csv = headers.join(',') + '\n';
+        rows.forEach(row => {
+          csv += row.join(',') + '\n';
+        });
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'payroll.csv';
+        link.click();
+        URL.revokeObjectURL(url);
+      };
+      const exportPDF = () => {
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF();
+        doc.setFontSize(14);
+        doc.text('Payroll Report', 10, 10);
+        let y = 20;
+        doc.text('Name', 10, y); doc.text('Ward', 50, y); doc.text('Hours', 80, y); doc.text('OT', 100, y); doc.text('Total', 120, y); doc.text('Status', 150, y);
+        y += 6;
+        records.forEach(r => {
+          const ward = shiftMap[r.shift_id] ? shiftMap[r.shift_id].ward : '';
+          doc.text(String(staffMap[r.staff_id] || r.staff_id), 10, y);
+          doc.text(String(ward), 50, y);
+          doc.text(String(r.hours_worked), 80, y);
+          doc.text(String(r.overtime_hours), 100, y);
+          doc.text(String(r.total_pay.toFixed(2)), 120, y);
+          doc.text(r.approved ? 'Approved' : 'Pending', 150, y);
+          y += 6;
+          if (y > 270) {
+            doc.addPage();
+            y = 20;
+          }
+        });
+        doc.save('payroll.pdf');
+      };
+      return (
+        <div className="p-4 w-full overflow-auto">
+          <h2 className="text-2xl font-semibold mb-4">Payroll</h2>
+          <div className="mb-4 space-x-4">
+            <button className="bg-green-600 text-white px-3 py-1 rounded" onClick={generatePayroll}>Generate Payroll</button>
+            <button className="bg-blue-600 text-white px-3 py-1 rounded" onClick={exportCSV}>Export CSV</button>
+            <button className="bg-purple-600 text-white px-3 py-1 rounded" onClick={exportPDF}>Export PDF</button>
+          </div>
+          {loading ? <p>Loading…</p> : (
+            <table className="min-w-full bg-white shadow rounded">
+              <thead className="bg-gray-200 text-left">
+                <tr>
+                  <th className="p-2">Name</th>
+                  <th className="p-2">Ward</th>
+                  <th className="p-2">Hours</th>
+                  <th className="p-2">Overtime</th>
+                  <th className="p-2">Total Pay (£)</th>
+                  <th className="p-2">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {records.map((r, idx) => {
+                  const ward = shiftMap[r.shift_id] ? shiftMap[r.shift_id].ward : '';
+                  return (
+                    <tr key={idx} className="border-t">
+                      <td className="p-2">{staffMap[r.staff_id] || r.staff_id}</td>
+                      <td className="p-2">{ward}</td>
+                      <td className="p-2">{r.hours_worked}</td>
+                      <td className="p-2">{r.overtime_hours}</td>
+                      <td className="p-2">{r.total_pay.toFixed(2)}</td>
+                      <td className="p-2">{r.approved ? 'Approved' : 'Pending'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      );
+    }
+
+    /** Performance page.  Displays daily averages and cost per ward charts. */
+    function Performance() {
+      const [daily, setDaily] = useState({});
+      const [summary, setSummary] = useState(null);
+      const lineRef = useRef(null);
+      const barRef = useRef(null);
+      const lineChartRef = useRef(null);
+      const barChartRef = useRef(null);
+      useEffect(() => {
+        async function load() {
+          try {
+            const [dRes, sRes] = await Promise.all([
+              api.get(`/${ORG_ID}/performance/daily`),
+              api.get(`/${ORG_ID}/payroll/summary`)
+            ]);
+            setDaily(dRes.data);
+            setSummary(sRes.data);
+            // Build line chart for wellbeing vs punctuality
+            const wards = Object.keys(dRes.data);
+            const wellbeingData = wards.map(w => dRes.data[w].avg_wellbeing);
+            const punctualityData = wards.map(w => dRes.data[w].avg_punctuality);
+            if (lineChartRef.current) lineChartRef.current.destroy();
+            const lineCtx = lineRef.current.getContext('2d');
+            lineChartRef.current = new Chart(lineCtx, {
+              type: 'line',
+              data: {
+                labels: wards,
+                datasets: [
+                  { label: 'Wellbeing', data: wellbeingData, borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.1)', fill: true },
+                  { label: 'Punctuality', data: punctualityData, borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.1)', fill: true }
+                ]
+              },
+              options: { responsive: true, scales: { y: { beginAtZero: true, max: 10 } } }
+            });
+            // Bar chart for cost per ward
+            const wards2 = Object.keys(sRes.data.wards || {});
+            const costData = wards2.map(w => sRes.data.wards[w].cost);
+            if (barChartRef.current) barChartRef.current.destroy();
+            const barCtx = barRef.current.getContext('2d');
+            barChartRef.current = new Chart(barCtx, {
+              type: 'bar',
+              data: {
+                labels: wards2,
+                datasets: [
+                  { label: 'Cost (£)', data: costData, backgroundColor: '#f59e0b' }
+                ]
+              },
+              options: { responsive: true, scales: { y: { beginAtZero: true } } }
+            });
+          } catch (err) {
+            console.error('Failed to load performance data', err);
+          }
+        }
+        load();
+      }, []);
+      return (
+        <div className="p-4 w-full">
+          <h2 className="text-2xl font-semibold mb-4">Performance & Cost Analytics</h2>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="bg-white shadow rounded p-4">
+              <h3 className="font-semibold mb-2">Wellbeing vs Punctuality (Today)</h3>
+              <canvas ref={lineRef}></canvas>
+            </div>
+            <div className="bg-white shadow rounded p-4">
+              <h3 className="font-semibold mb-2">Cost per Ward (Current Period)</h3>
+              <canvas ref={barRef}></canvas>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /** My Pay page for staff.  Shows the most recent payroll record. */
+    function MyPay({ user }) {
+      const [record, setRecord] = useState(null);
+      useEffect(() => {
+        async function load() {
+          try {
+            const res = await api.get(`/${ORG_ID}/payroll`, { params: { staff_id: user.staff_id } });
+            const list = res.data.sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
+            if (list.length > 0) setRecord(list[0]);
+          } catch (err) {
+            console.error('Failed to load payroll', err);
+          }
+        }
+        if (user) load();
+      }, [user]);
+      const downloadSlip = () => {
+        if (!record) return;
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF();
+        doc.setFontSize(16);
+        doc.text('Pay Slip', 10, 10);
+        let y = 20;
+        doc.setFontSize(12);
+        doc.text(`Name: ${user.name}`, 10, y); y += 6;
+        doc.text(`Hours Worked: ${record.hours_worked}`, 10, y); y += 6;
+        doc.text(`Overtime Hours: ${record.overtime_hours}`, 10, y); y += 6;
+        doc.text(`Rate per Hour: £${record.rate_per_hour}`, 10, y); y += 6;
+        doc.text(`Total Pay: £${record.total_pay.toFixed(2)}`, 10, y); y += 6;
+        doc.text(`Pay Period: ${record.pay_period_start} to ${record.pay_period_end}`, 10, y);
+        doc.save('pay-slip.pdf');
+      };
+      return (
+        <div className="p-4 w-full">
+          <h2 className="text-2xl font-semibold mb-4">My Pay</h2>
+          {!record ? <p>No payroll records found.</p> : (
+            <div className="bg-white shadow rounded p-4">
+              <p><strong>Hours Worked:</strong> {record.hours_worked}</p>
+              <p><strong>Overtime Hours:</strong> {record.overtime_hours}</p>
+              <p><strong>Total Pay:</strong> £{record.total_pay.toFixed(2)}</p>
+              <p><strong>Pay Period:</strong> {record.pay_period_start} - {record.pay_period_end}</p>
+              <button className="mt-2 bg-blue-600 text-white px-3 py-1 rounded" onClick={downloadSlip}>Download Pay Slip</button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    /** Reports page.  Lists generated compliance reports and allows
+     *  admins/managers to generate new weekly or monthly reports, send
+     *  them via email and download existing files.  Also includes the
+     *  legacy shift export as CSV/PDF. */
+    function Reports() {
+      const [shifts, setShifts] = useState([]);
+      const [reports, setReports] = useState([]);
+      const [loading, setLoading] = useState(false);
+      useEffect(() => {
+        // Load shifts for CSV/PDF export
+        async function loadShifts() {
+          try {
+            const res = await api.get(`/${ORG_ID}/shifts`);
+            setShifts(res.data);
+          } catch (err) {
+            console.error('Error loading shifts', err);
+          }
+        }
+        // Load existing reports
+        async function loadReports() {
+          try {
+            const res = await api.get(`/${ORG_ID}/reports`);
+            setReports(res.data);
+          } catch (err) {
+            console.error('Error loading reports', err);
+          }
+        }
+        loadShifts();
+        loadReports();
+      }, []);
+      // Generate a report (weekly or monthly)
+      const generateReport = async (type) => {
+        if (!confirm(`Generate a ${type} compliance report?`)) return;
+        setLoading(true);
+        try {
+          const res = await api.post(`/${ORG_ID}/reports/generate`, null, { params: { type } });
+          alert(`Report generated: ID ${res.data.id}`);
+          // reload reports list
+          const list = await api.get(`/${ORG_ID}/reports`);
+          setReports(list.data);
+        } catch (err) {
+          console.error('Failed to generate report', err);
+        } finally {
+          setLoading(false);
+        }
+      };
+      // Send report via email
+      const sendReport = async (id) => {
+        if (!confirm('Email this report to organisation admins and managers?')) return;
+        try {
+          const res = await api.post(`/${ORG_ID}/reports/send`, { report_id: id });
+          alert('Report emailed');
+          // reload
+          const list = await api.get(`/${ORG_ID}/reports`);
+          setReports(list.data);
+        } catch (err) {
+          console.error('Failed to send report', err);
+        }
+      };
+      // Export shift list to CSV
+      const exportCSV = () => {
+        const headers = ['Ward','Role','Date','Status'];
+        const rows = shifts.map(s => [s.ward, s.role_required, s.shift_date, s.status]);
+        let csvContent = '';
+        csvContent += headers.join(',') + '\n';
+        rows.forEach(row => {
+          csvContent += row.map(field => '"' + String(field).replace(/"/g, '""') + '"').join(',') + '\n';
+        });
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'shifts.csv';
+        link.click();
+        URL.revokeObjectURL(url);
+      };
+      // Export shift list to PDF
+      const exportPDF = () => {
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF();
+        doc.setFontSize(14);
+        doc.text('Shift Report', 10, 10);
+        const headers = ['Ward','Role','Date','Status'];
+        let y = 20;
+        headers.forEach((h, i) => {
+          doc.text(h, 10 + i*40, y);
+        });
+        y += 8;
+        shifts.forEach(s => {
+          doc.text(String(s.ward), 10, y);
+          doc.text(String(s.role_required), 50, y);
+          doc.text(new Date(s.shift_date).toLocaleString(), 90, y);
+          doc.text(String(s.status), 150, y);
+          y += 8;
+          if (y > 270) {
+            doc.addPage();
+            y = 20;
+          }
+        });
+        doc.save('shifts.pdf');
+      };
+      return (
+        <div className="p-4 w-full">
+          <h2 className="text-2xl font-semibold mb-4">Reports</h2>
+          <div className="mb-4 space-x-2">
+            <button className="bg-blue-600 text-white px-3 py-1 rounded" onClick={() => generateReport('weekly')} disabled={loading}>Generate Weekly</button>
+            <button className="bg-indigo-600 text-white px-3 py-1 rounded" onClick={() => generateReport('monthly')} disabled={loading}>Generate Monthly</button>
+          </div>
+          {/* Table of compliance reports */}
+          <div className="overflow-auto mb-6">
+            <table className="min-w-full bg-white shadow rounded">
+              <thead className="bg-gray-200 text-left">
+                <tr>
+                  <th className="p-2">Type</th>
+                  <th className="p-2">Generated At</th>
+                  <th className="p-2">Period</th>
+                  <th className="p-2">Status</th>
+                  <th className="p-2">File</th>
+                  <th className="p-2">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reports.map(rep => (
+                  <tr key={rep.id} className="border-t">
+                    <td className="p-2 capitalize">{rep.report_type}</td>
+                    <td className="p-2">{new Date(rep.generated_at).toLocaleString()}</td>
+                    <td className="p-2">{rep.report_period_start?.split('T')[0]} - {rep.report_period_end?.split('T')[0]}</td>
+                    <td className="p-2">{rep.status}</td>
+                    <td className="p-2">
+                      {rep.file_url ? <a href={`${BASE_URL}${rep.file_url.replace(/\\/g,'/')}`} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline">Download</a> : '-' }
+                    </td>
+                    <td className="p-2 space-x-1">
+                      <button className="bg-green-600 text-white px-2 py-1 rounded" onClick={() => sendReport(rep.id)}>Email</button>
+                    </td>
+                  </tr>
+                ))}
+                {reports.length === 0 && (
+                  <tr><td colSpan="6" className="p-2 text-center">No reports generated yet.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          {/* Legacy shift export section */}
+          <div className="space-x-4">
+            <button className="bg-green-600 text-white px-3 py-1 rounded" onClick={exportCSV}>Export Shifts CSV</button>
+            <button className="bg-purple-600 text-white px-3 py-1 rounded" onClick={exportPDF}>Export Shifts PDF</button>
+          </div>
+        </div>
+      );
+    }
+
+    /** Login page.  Handles user authentication and token storage. */
+    function Login({ setUser }) {
+      const [email, setEmail] = useState('');
+      const [password, setPassword] = useState('');
+      const navigate = useNavigate();
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const res = await api.post('/auth/login', { email, password, org_subdomain: ORG_ID });
+          if (res.data.token) {
+            localStorage.setItem('token', res.data.token);
+            // Fetch profile to get user details
+            const profile = await api.get('/auth/profile');
+            const userData = profile.data;
+            localStorage.setItem('user', JSON.stringify(userData));
+            setUser(userData);
+            navigate('/');
+          }
+        } catch (err) {
+          alert('Login failed. Please check your credentials.');
+        }
+      };
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-gray-50">
+          <form className="bg-white shadow p-6 rounded w-80" onSubmit={handleSubmit}>
+            <h2 className="text-xl font-semibold mb-4">Login</h2>
+            <label className="block text-sm mb-1">Email</label>
+            <input type="email" className="w-full border mb-3 p-2" value={email} onChange={e => setEmail(e.target.value)} required />
+            <label className="block text-sm mb-1">Password</label>
+            <input type="password" className="w-full border mb-3 p-2" value={password} onChange={e => setPassword(e.target.value)} required />
+            <button type="submit" className="w-full bg-blue-600 text-white py-2 rounded">Login</button>
+            <p className="mt-2 text-sm">Don't have an account? <Link to="/register" className="text-blue-600">Register</Link></p>
+          </form>
+        </div>
+      );
+    }
+
+    /** Register page.  Creates a new user account. */
+    function Register({ setUser }) {
+      const [name, setName] = useState('');
+      const [email, setEmail] = useState('');
+      const [password, setPassword] = useState('');
+      const [role, setRole] = useState('staff');
+      const navigate = useNavigate();
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const res = await api.post('/auth/register', { name, email, password, role, org_subdomain: ORG_ID });
+          if (res.data.token) {
+            localStorage.setItem('token', res.data.token);
+            // Fetch profile
+            const profile = await api.get('/auth/profile');
+            const userData = profile.data;
+            localStorage.setItem('user', JSON.stringify(userData));
+            setUser(userData);
+            navigate('/');
+          }
+        } catch (err) {
+          alert('Registration failed. ' + (err.response?.data?.error || 'Try again.'));
+        }
+      };
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-gray-50">
+          <form className="bg-white shadow p-6 rounded w-80" onSubmit={handleSubmit}>
+            <h2 className="text-xl font-semibold mb-4">Register</h2>
+            <label className="block text-sm mb-1">Name</label>
+            <input type="text" className="w-full border mb-3 p-2" value={name} onChange={e => setName(e.target.value)} required />
+            <label className="block text-sm mb-1">Email</label>
+            <input type="email" className="w-full border mb-3 p-2" value={email} onChange={e => setEmail(e.target.value)} required />
+            <label className="block text-sm mb-1">Password</label>
+            <input type="password" className="w-full border mb-3 p-2" value={password} onChange={e => setPassword(e.target.value)} required />
+            <label className="block text-sm mb-1">Role</label>
+            <select className="w-full border mb-3 p-2" value={role} onChange={e => setRole(e.target.value)}>
+              <option value="staff">Staff</option>
+              <option value="manager">Manager</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button type="submit" className="w-full bg-blue-600 text-white py-2 rounded">Register</button>
+            <p className="mt-2 text-sm">Already have an account? <Link to="/login" className="text-blue-600">Login</Link></p>
+          </form>
+        </div>
+      );
+    }
+
+    /** Profile page displays the logged in user's information. */
+    function Profile() {
+      const [profile, setProfile] = useState(null);
+      useEffect(() => {
+        async function load() {
+          try {
+            const res = await api.get('/auth/profile');
+            setProfile(res.data);
+          } catch (err) {
+            console.error('Error loading profile', err);
+          }
+        }
+        load();
+      }, []);
+      if (!profile) return <p className="p-4">Loading profile…</p>;
+      return (
+        <div className="p-4 w-full">
+          <h2 className="text-2xl font-semibold mb-4">Profile</h2>
+          <div className="bg-white shadow rounded p-4">
+            <p><strong>Name:</strong> {profile.name}</p>
+            <p><strong>Email:</strong> {profile.email}</p>
+            <p><strong>Role:</strong> {profile.role}</p>
+          </div>
+        </div>
+      );
+    }
+
+    /** Staff self-service portal.  Displays available shifts, accepted shifts,
+     *  cumulative hours, upcoming schedule and wellbeing history. */
+    function StaffPortal({ user }) {
+      const [data, setData] = useState(null);
+      useEffect(() => {
+        async function load() {
+          try {
+            const res = await api.get(`/${ORG_ID}/staff/${user.staff_id}`);
+            setData(res.data);
+          } catch (err) {
+            console.error('Failed to load staff dashboard', err);
+          }
+        }
+        if (user) load();
+      }, [user]);
+      const acceptShift = async (id) => {
+        try {
+          const res = await api.post(`/${ORG_ID}/shifts/${id}/accept`);
+          if (res.data.error) {
+            alert(res.data.error);
+          }
+          // Reload data
+          const r = await api.get(`/${ORG_ID}/staff/${user.staff_id}`);
+          setData(r.data);
+        } catch (err) {
+          console.error('Error accepting shift', err);
+        }
+      };
+      if (!data) return <p className="p-4">Loading…</p>;
+      return (
+        <div className="p-4 w-full">
+          <h2 className="text-2xl font-semibold mb-4">My Shifts</h2>
+          <div className="mb-4">
+            <h3 className="font-semibold">Available Shifts</h3>
+            <table className="min-w-full bg-white shadow rounded mb-4">
+              <thead className="bg-gray-200 text-left">
+                <tr><th className="p-2">Ward</th><th className="p-2">Role</th><th className="p-2">Date</th><th className="p-2">Actions</th></tr>
+              </thead>
+              <tbody>
+                {data.available_shifts.map(sh => (
+                  <tr key={sh.id} className="border-t">
+                    <td className="p-2">{sh.ward}</td>
+                    <td className="p-2">{sh.role_required}</td>
+                    <td className="p-2">{new Date(sh.shift_date).toLocaleString()}</td>
+                    <td className="p-2"><button className="bg-green-600 text-white px-2 py-1 rounded" onClick={() => acceptShift(sh.id)}>Accept</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="mb-4">
+            <h3 className="font-semibold">Accepted Shifts</h3>
+            <table className="min-w-full bg-white shadow rounded mb-4">
+              <thead className="bg-gray-200 text-left">
+                <tr><th className="p-2">Ward</th><th className="p-2">Role</th><th className="p-2">Date</th></tr>
+              </thead>
+              <tbody>
+                {data.accepted_shifts.map(sh => (
+                  <tr key={sh.id} className="border-t">
+                    <td className="p-2">{sh.ward}</td>
+                    <td className="p-2">{sh.role_required}</td>
+                    <td className="p-2">{new Date(sh.shift_date).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p><strong>Cumulative Hours:</strong> {data.cumulative_hours}</p>
+          </div>
+          <div className="mb-4">
+            <h3 className="font-semibold">Upcoming Schedule</h3>
+            <ul className="list-disc ml-6">
+              {data.upcoming_schedule.map(sh => (
+                <li key={sh.id}>{sh.ward} - {sh.role_required} on {new Date(sh.shift_date).toLocaleString()}</li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <h3 className="font-semibold">Wellbeing History</h3>
+            <ul className="list-disc ml-6">
+              {data.wellbeing_history.map((entry, idx) => (
+                <li key={idx}>{entry.date}: score {entry.score} – {entry.summary}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      );
+    }
+
+    /** ProtectedLayout wraps all protected pages.  It checks whether the
+     *  user is logged in; if not it redirects to /login.  It also passes
+     *  the user prop to the Sidebar and children via context. */
+    function ProtectedLayout({ user, onLogout }) {
+      if (!user) {
+        return <Navigate to="/login" replace />;
+      }
+      return (
+        <div className="min-h-screen flex flex-col md:flex-row">
+          <Sidebar user={user} onLogout={onLogout} />
+          <main className="flex-1">
+            <Outlet />
+          </main>
+        </div>
+      );
+    }
+
+    /** Main application component with routing and layout. */
+    function App() {
+      const [user, setUser] = useState(() => {
+        const stored = localStorage.getItem('user');
+        return stored ? JSON.parse(stored) : null;
+      });
+      const navigate = useNavigate();
+      const handleLogout = () => {
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
+        setUser(null);
+        navigate('/login');
+      };
+      return (
+        <Routes>
+          <Route path="/login" element={<Login setUser={setUser} />} />
+          <Route path="/register" element={<Register setUser={setUser} />} />
+          <Route element={<ProtectedLayout user={user} onLogout={handleLogout} />}> 
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/shifts" element={<Shifts />} />
+            <Route path="/staff" element={<Staff />} />
+            <Route path="/wellbeing" element={<Wellbeing />} />
+            <Route path="/reports" element={<Reports />} />
+            <Route path="/predictive" element={<Predictive />} />
+            <Route path="/payroll" element={<Payroll />} />
+            <Route path="/performance" element={<Performance />} />
+            <Route path="/profile" element={<Profile />} />
+            <Route path="/my" element={<StaffPortal user={user} />} />
+            <Route path="/pay" element={<MyPay user={user} />} />
+          </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
+    );
+  </script>
+</body>
+</html>
